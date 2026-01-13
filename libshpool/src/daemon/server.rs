@@ -144,9 +144,20 @@ impl Server {
     #[instrument(skip_all, fields(cid = conn_id))]
     fn handle_conn(&self, mut stream: UnixStream, conn_id: usize) -> anyhow::Result<()> {
         // We want to avoid timing out while blocking the main thread.
-        stream
-            .set_read_timeout(Some(consts::SOCK_STREAM_TIMEOUT))
-            .context("setting read timout on inbound session")?;
+        // On macOS, set_read_timeout can fail with EINVAL if the socket is in
+        // an unexpected state (e.g., peer disconnected quickly). We handle this
+        // gracefully by logging and continuing, as the subsequent operations
+        // will fail appropriately if the socket is truly unusable.
+        if let Err(e) = stream.set_read_timeout(Some(consts::SOCK_STREAM_TIMEOUT)) {
+            #[cfg(target_os = "macos")]
+            if e.raw_os_error() == Some(libc::EINVAL) {
+                warn!("could not set read timeout on socket (EINVAL), continuing anyway");
+            } else {
+                return Err(e).context("setting read timeout on inbound session");
+            }
+            #[cfg(not(target_os = "macos"))]
+            return Err(e).context("setting read timeout on inbound session");
+        }
 
         // advertize our protocol version to the client so that it can
         // warn about mismatches
@@ -1034,6 +1045,23 @@ impl Server {
                 env.extend(extra_env.iter().map(|(k, v)| (s(k), s(v))));
             }
         }
+        // Some terminal emulators set custom TERM values that may not work well
+        // inside a PTY, even if they have terminfo entries. This can cause issues
+        // with cursor movement and line editing. Fall back to xterm-256color for
+        // known problematic terminals or if terminfo lookup fails.
+        if let Some(ref t) = term {
+            let needs_fallback = termini::TermInfo::from_name(t).is_err()
+                || t.contains("ghostty")
+                || t.contains("kitty");
+            if needs_fallback {
+                info!(
+                    "TERM={:?} may not work well in PTY, falling back to xterm-256color",
+                    t
+                );
+                term = Some(String::from("xterm-256color"));
+            }
+        }
+
         info!("injecting TERM into shell {:?}", term);
         if let Some(t) = &term {
             env.push((s("TERM"), s(t)));
@@ -1112,6 +1140,7 @@ where
 /// check_peer makes sure that a process dialing in on the shpool
 /// control socket has the same UID as the current user and that
 /// both have the same executable path.
+#[cfg(target_os = "linux")]
 fn check_peer(sock: &UnixStream) -> anyhow::Result<()> {
     use nix::sys::socket;
 
@@ -1134,9 +1163,42 @@ fn check_peer(sock: &UnixStream) -> anyhow::Result<()> {
     Ok(())
 }
 
+#[cfg(target_os = "macos")]
+fn check_peer(sock: &UnixStream) -> anyhow::Result<()> {
+    use nix::sys::socket;
+
+    let peer_cred = socket::getsockopt(sock, socket::sockopt::LocalPeerCred)
+        .context("could not get peer creds from socket")?;
+    let peer_uid = unistd::Uid::from_raw(peer_cred.uid());
+    let self_uid = unistd::Uid::current();
+    if peer_uid != self_uid {
+        return Err(anyhow!("shpool prohibits connections across users"));
+    }
+
+    let peer_pid_raw = socket::getsockopt(sock, socket::sockopt::LocalPeerPid)
+        .context("could not get peer pid from socket")?;
+    let peer_pid = unistd::Pid::from_raw(peer_pid_raw);
+    let self_pid = unistd::Pid::this();
+    let peer_exe = exe_for_pid(peer_pid).context("could not resolve exe from the pid")?;
+    let self_exe = exe_for_pid(self_pid).context("could not resolve our own exe")?;
+    if peer_exe != self_exe {
+        warn!("attach binary differs from daemon binary");
+    }
+
+    Ok(())
+}
+
+#[cfg(target_os = "linux")]
 fn exe_for_pid(pid: unistd::Pid) -> anyhow::Result<PathBuf> {
     let path = std::fs::read_link(format!("/proc/{pid}/exe"))?;
     Ok(path)
+}
+
+#[cfg(target_os = "macos")]
+fn exe_for_pid(pid: unistd::Pid) -> anyhow::Result<PathBuf> {
+    let path = libproc::proc_pid::pidpath(pid.as_raw())
+        .map_err(|e| anyhow!("could not get executable path for pid {}: {:?}", pid, e))?;
+    Ok(PathBuf::from(path))
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

@@ -25,6 +25,20 @@ pub struct Info {
 
 pub fn info() -> anyhow::Result<Info> {
     let mut passwd_str_buf: [libc::c_char; 1024 * 4] = [0; 1024 * 4];
+    #[cfg(any(target_os = "macos", target_os = "ios"))]
+    let mut passwd = libc::passwd {
+        pw_name: ptr::null_mut(),
+        pw_passwd: ptr::null_mut(),
+        pw_uid: 0,
+        pw_gid: 0,
+        pw_change: 0,
+        pw_class: ptr::null_mut(),
+        pw_gecos: ptr::null_mut(),
+        pw_dir: ptr::null_mut(),
+        pw_shell: ptr::null_mut(),
+        pw_expire: 0,
+    };
+    #[cfg(not(any(target_os = "macos", target_os = "ios")))]
     let mut passwd = libc::passwd {
         pw_name: ptr::null_mut(),
         pw_passwd: ptr::null_mut(),

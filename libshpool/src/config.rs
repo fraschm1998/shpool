@@ -15,10 +15,13 @@
 use std::{
     borrow::Cow,
     collections::HashMap,
-    env, fs,
+    fs,
     path::{Path, PathBuf},
     sync::{Arc, RwLock, RwLockReadGuard},
 };
+
+#[cfg(not(any(target_os = "macos", target_os = "ios")))]
+use std::env;
 
 use anyhow::{Context as _, Result};
 use serde_derive::Deserialize;

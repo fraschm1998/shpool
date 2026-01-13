@@ -11,7 +11,7 @@ You almost certainly don't need to use it directly.
 '''
 license = "Apache-2.0"
 keywords = ["tmux", "tty", "terminal", "shell", "persistence"]
-rust-version = "1.74"
+rust-version = "1.92"
 
 [dependencies]
 anyhow = "1"
